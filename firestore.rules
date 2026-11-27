@@ -1,0 +1,81 @@
+// Firestore rules — LIVE mode (re-publish after any change).
+// Roles are stored on the user doc (users/{uid}: { role, approved,
+// locality, contractorId?, meTooIds }). Complaints, contractors and
+// workAlerts are PUBLIC to read (the home page is a public list — see
+// Final Plan §11), but every write is restricted by role + status.
+// Notifications are local-only and are not a Firestore collection.
+// Storage is NOT used (Blaze billing required) — see README.md.
+//
+// The seed script (scripts/seed-firestore.mjs) runs with the client SDK,
+// so it is subject to these rules too — that is why creates are allowed
+// for a signed-in, approved user in the right role, and why a user may
+// create their OWN users/{uid} doc (the script does that right after
+// creating each Auth account). Run the seed script ONCE, then leave the
+// rules as they are.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function role() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role; }
+    function approved() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approved == true; }
+
+    // Public civic data: anyone may read. Writes are role-restricted.
+    match /complaints/{id} {
+      allow read: if true;
+      allow create: if signedIn() && approved() && request.resource.data.raisedBy == request.auth.uid;
+      // Officer / social worker may update any complaint field (assign,
+      // verify, re-queue, message). Contractors and residents may only
+      // touch the fields their flow needs — see Final Plan §7/§8.
+      allow update: if signedIn() && approved() && (
+        role() in ['officer', 'social_worker'] ||
+        (role() == 'contractor' && request.resource.data.diff(resource.data).changedKeys().hasOnly(
+          ['status', 'progressPct', 'afterPhotoName', 'verification', 'assignedContractorId', 'deadline', 'timeline'])) ||
+        (role() == 'resident' && request.resource.data.diff(resource.data).changedKeys().hasOnly(
+          ['affectedCount', 'status', 'reworkCount', 'timeline', 'verification']))
+      );
+      allow delete: if false;
+    }
+
+    // One "Me too" doc per user per complaint — enforced here and in a
+    // transaction (lib/live.ts). Only the user themselves may create it.
+    match /complaints/{cid}/meToo/{uid} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.auth.uid == uid;
+      allow update, delete: if false;
+    }
+
+    match /contractors/{id} {
+      allow read: if true;
+      allow create: if signedIn() && approved() && role() in ['officer', 'contractor'];
+      allow update: if signedIn() && approved() && role() in ['officer', 'contractor'];
+      allow delete: if false;
+    }
+
+    match /workAlerts/{id} {
+      allow read: if true;
+      allow create: if signedIn() && approved() && role() in ['officer', 'contractor', 'social_worker'];
+      allow update, delete: if false;
+    }
+
+    match /approvals/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && approved() && role() == 'officer';
+      allow update: if signedIn() && role() == 'officer';
+      allow delete: if false;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      // A user creates their own profile doc (the seed script does this
+      // right after creating the Auth account). No one else may create one.
+      allow create: if signedIn() && request.auth.uid == uid;
+      // Officers may update any profile (approvals). Anyone may only add
+      // to their own meTooIds list (the "Me too" transaction does this).
+      allow update: if signedIn() && (
+        role() == 'officer' ||
+        (request.auth.uid == uid && request.resource.data.diff(resource.data).changedKeys().hasOnly(['meTooIds']))
+      );
+      allow delete: if false;
+    }
+  }
+}

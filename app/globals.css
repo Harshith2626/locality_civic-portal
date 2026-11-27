@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Official Government style (Option 2): warm off-white, deep official blue,
+   saffron/green tricolour accent, serif headings, square-ish corners.
+   Light-only theme — no dark mode. */
+body { background: #FFFDF5; color: #1F2937; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+input, select, textarea { outline: none; background: #fff; }
+input:focus, select:focus, textarea:focus { border-color: #1E40AF !important; box-shadow: 0 0 0 2px rgba(30, 64, 175, .15); }
+
+@layer components {
+  /* Thin saffron–white–green strip under the header. */
+  .gov-tricolour { height: 3px; background: linear-gradient(90deg, #FF9933 0 33.3%, #ffffff 33.3% 66.6%, #138808 66.6% 100%); }
+  /* Formal section eyebrow label. */
+  .gov-eyebrow { font-family: Georgia, "Times New Roman", serif; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #1E40AF; }
+  /* Serif page / section headings. */
+  .gov-heading { font-family: Georgia, "Times New Roman", serif; font-weight: 700; color: #111827; }
+  /* White card with a thin slate border and square-ish corners. */
+  .gov-card { border: 1px solid #D1D5DB; background: #fff; border-radius: 4px; }
+  .gov-btn-primary { background: #1E40AF; color: #fff; border-radius: 2px; }
+  .gov-btn-primary:hover { background: #1E3A8A; }
+}
