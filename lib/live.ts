@@ -44,6 +44,36 @@ import type {
   WorkAlert,
 } from "./types";
 
+/**
+ * Firestore rejects `undefined` field values outright
+ * ("invalid-argument ... Unsupported field value: undefined") — that is
+ * what broke public sign-up for ALL roles on 2026-11-27: the profile was
+ * built with `contractorId: undefined` for non-contractors. This strips
+ * `undefined` keys (recursively) from plain objects/arrays before any
+ * write, so a future undefined field can never break a write again.
+ * `null` values are kept (Firestore allows null). Non-plain objects —
+ * Date, and Firestore sentinels such as arrayUnion()/increment() — are
+ * passed through untouched.
+ */
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (typeof v !== "object" || v === null) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+export function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((v) => stripUndefined(v)) as T;
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) continue;
+      out[k] = stripUndefined(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export function subscribeCollection<T>(
   db: Firestore,
   name: string,
@@ -83,7 +113,7 @@ export async function livePatchComplaint(
   patch: Record<string, unknown>,
   timelineEvent?: TimelineEvent
 ): Promise<void> {
-  const data: Record<string, unknown> = { ...patch };
+  const data: Record<string, unknown> = { ...stripUndefined(patch) };
   if (timelineEvent) data.timeline = arrayUnion(timelineEvent);
   await updateDoc(doc(db, "complaints", id), data);
 }
@@ -105,7 +135,7 @@ export async function liveRaiseComplaint(
         });
       }
     }
-    tx.set(doc(db, "complaints", complaint.id), complaint as unknown as Record<string, unknown>);
+    tx.set(doc(db, "complaints", complaint.id), stripUndefined(complaint) as unknown as Record<string, unknown>);
   });
 }
 
@@ -199,13 +229,13 @@ export async function liveSendMessage(
   message: { at: string; from: string; role: string; text: string }
 ): Promise<void> {
   await updateDoc(doc(db, "complaints", complaintId), {
-    messages: arrayUnion(message),
+    messages: arrayUnion(stripUndefined(message)),
   });
 }
 
 /** Post an ongoing-work alert. */
 export async function livePostAlert(db: Firestore, alert: WorkAlert): Promise<void> {
-  await setDoc(doc(db, "workAlerts", alert.id), alert as unknown as Record<string, unknown>);
+  await setDoc(doc(db, "workAlerts", alert.id), stripUndefined(alert) as unknown as Record<string, unknown>);
 }
 
 /** Approve / reject an account request; on approve, flip the user's approved flag. */
@@ -241,12 +271,12 @@ export async function liveSignup(
   contractor: Contractor | null,
   approval: ApprovalRequest | null
 ): Promise<void> {
-  await setDoc(doc(db, "users", uid), profile);
+  await setDoc(doc(db, "users", uid), stripUndefined(profile));
   if (contractor) {
-    await setDoc(doc(db, "contractors", contractor.id), contractor as unknown as Record<string, unknown>);
+    await setDoc(doc(db, "contractors", contractor.id), stripUndefined(contractor) as unknown as Record<string, unknown>);
   }
   if (approval) {
-    await setDoc(doc(db, "approvals", approval.id), approval as unknown as Record<string, unknown>);
+    await setDoc(doc(db, "approvals", approval.id), stripUndefined(approval) as unknown as Record<string, unknown>);
   }
 }
 
@@ -257,7 +287,7 @@ export async function liveSetDoc(
   id: string,
   data: Record<string, unknown>
 ): Promise<void> {
-  await setDoc(doc(db, collectionName, id), data);
+  await setDoc(doc(db, collectionName, id), stripUndefined(data));
 }
 
 export type { Complaint, Contractor, WorkAlert, ApprovalRequest };

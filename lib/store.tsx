@@ -19,9 +19,11 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
+  type User,
 } from "firebase/auth";
 import { auth, db, firebaseReady } from "./firebase";
 import {
@@ -313,14 +315,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const loginType: LoginType =
         input.role === "contractor" ? "admin" : "resident";
       if (isLive && auth && db) {
+        // If the profile write fails AFTER the Auth account was created,
+        // the Auth user would be left with no users/{uid} profile — an
+        // orphan that then shows "LIVE ERROR — no users/{uid} profile was
+        // found" on every visit. Track it so the catch below can delete it.
+        let createdUser: User | null = null;
         try {
           const cred = await createUserWithEmailAndPassword(auth, input.email, input.password);
+          createdUser = cred.user;
           const uid = cred.user.uid;
           const contractorId = input.role === "contractor" ? `c-${uid}` : undefined;
+          // FIX (signup bug, 2026-11-27): contractorId must NOT be in the
+          // profile as `undefined` for non-contractors — Firestore's
+          // setDoc() rejects undefined field values with
+          // "invalid-argument ... Unsupported field value: undefined
+          // (found in field contractorId ...)", which broke sign-up for
+          // ALL roles. Only include the field when it has a value.
           const profile: DemoUser & { meTooIds: string[] } = {
             id: uid, name: input.name, role: input.role, loginType,
             email: input.email, password: "", approved,
-            locality: input.locality, contractorId, meTooIds: [],
+            locality: input.locality,
+            ...(contractorId ? { contractorId } : {}),
+            meTooIds: [],
           };
           const contractor: Contractor | null =
             input.role === "contractor"
@@ -344,6 +360,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           pushNote(`New ${input.role.replace("_", " ")} account request: ${input.name} (${input.email}) — needs officer approval.`, "officer");
           return { ok: true, pending: true };
         } catch (e: unknown) {
+          // Orphan cleanup: if the Auth account was created but a later
+          // step (profile / contractor / approval write) failed, delete
+          // the just-created Auth user and sign out, so the user is not
+          // left signed in with no profile (the "LIVE ERROR" state) and
+          // can retry with the same email. deleteUser works here because
+          // the account was created moments ago (recent login). If the
+          // delete itself fails, say so — the orphan must then be deleted
+          // by hand in Firebase console → Authentication → Users.
+          let orphanRemoved = false;
+          if (createdUser) {
+            try {
+              await deleteUser(createdUser);
+              orphanRemoved = true;
+            } catch {
+              orphanRemoved = false;
+            }
+            try { await signOut(auth); } catch { /* already signed out */ }
+            setUser(null);
+          }
+          const retryHint = createdUser
+            ? orphanRemoved
+              ? " The incomplete account was removed — please try signing up again."
+              : " The incomplete account could not be removed automatically — please delete that email in Firebase console → Authentication → Users, then try signing up again."
+            : "";
           const code = (e as { code?: string }).code ?? "";
           if (code === "auth/email-already-in-use") {
             return { ok: false, error: "An account with this email already exists. Try signing in instead." };
@@ -360,7 +400,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (code === "auth/network-request-failed") {
             return { ok: false, error: "Network error — check your connection and try again." };
           }
-          return { ok: false, error: `Sign-up failed: ${String(e)}` };
+          return { ok: false, error: `Sign-up failed: ${String(e)}${retryHint}` };
         }
       }
       // DEMO sign-up (same instant / pending logic, persisted to localStorage).
@@ -372,7 +412,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const newUser: DemoUser = {
         id, name: input.name, role: input.role, loginType,
         email: input.email, password: input.password, approved,
-        locality: input.locality, contractorId,
+        locality: input.locality,
+        ...(contractorId ? { contractorId } : {}),
       };
       setUsers((us) => [...us, newUser]);
       if (contractorId) {
