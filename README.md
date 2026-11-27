@@ -19,6 +19,16 @@ Built from the locked Final Plan (`../files/Locality-Civic-Portal-Final-Plan.md`
   officers see everything, social workers verify/update, residents raise/verify.
   Officer / contractor / social worker accounts need **approval** (ID proof)
   before they get those powers — try the pending account on the login page.
+- **Sign up / Create account** (`/signup`) — anyone can create an account as
+  Resident, Social Worker, or Contractor. Residents are approved immediately
+  and can sign in and raise a complaint right away. Social workers and
+  contractors are created **pending**: they cannot sign in with role powers
+  until an officer approves them on the Officer Dashboard → Account Approvals
+  (their request appears there, with the ID proof they gave). Officer
+  accounts are **never** created by public sign-up — only by the portal
+  admin. Sign-up works in live mode (Firebase Auth + `users/{uid}` profile,
+  plus a `contractors/{id}` record for contractors) and in demo mode
+  (saved in the browser's localStorage).
 - **Resident home** — locality details + feed of ongoing works (start/end date,
   affected road, alternate route), Raise Complaint (category, title,
   description, location, geo-tagged photo via browser geolocation + file
@@ -87,6 +97,29 @@ completed rework loop, and CMP-1003 to see a submission awaiting verification.
 
 In live mode these same emails/passwords are the seeded Firebase Auth
 accounts (created by `npm run seed:firestore`) — the table does not change.
+
+## Sign up — who can create an account, who needs approval
+
+- **Resident** — sign up on `/signup` (name, email, password, locality) →
+  approved immediately → sign in and raise a complaint right away.
+- **Social Worker / Contractor** — sign up on `/signup` (same fields, plus
+  ID proof / reason — required — and trade + phone for contractors) →
+  account is created **pending**. Signing in while pending shows the
+  pending-approval message, exactly like the seeded `anil.pending@demo.local`
+  account. Their request appears in the Officer Dashboard → Account
+  Approvals, and an officer Approves or Rejects it. On approval they can
+  sign in with the same email and password.
+- **Officer** — no public sign-up. Officer accounts are created by the
+  portal admin only (the seeded officer account comes from
+  `npm run seed:firestore`). The sign-up page says this plainly.
+
+In live mode the rules in `firestore.rules` allow a new user to create
+their own `users/{uid}` profile, their own pending `approvals` request
+(email must match their Auth email, status must be `pending`), and — for
+contractors — their own `contractors/{id}` record (`id` is `c-` + their
+Auth uid). Re-publish `firestore.rules` after pulling this change,
+or live sign-up will be denied. In demo mode sign-ups are saved in
+localStorage like the rest of the demo data.
 
 ## Demo / seed vs real
 
@@ -170,7 +203,7 @@ ratings leaderboard.
 ## Project layout
 
 ```
-app/                  Next.js App Router pages (/, /login, /resident, /officer, /contractor, /complaint/[id])
+app/                  Next.js App Router pages (/, /login, /signup, /resident, /officer, /contractor, /complaint/[id])
 components/           TopBar, ScoreBreakdown, ComplaintCard + Timeline
 lib/types.ts          Roles, trades, categories, complaint/contractor/alert shapes
 lib/priority.ts       Rule-based AI scoring, haversine duplicate rule, SLA, next-contractor suggest

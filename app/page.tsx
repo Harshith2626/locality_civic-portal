@@ -25,7 +25,10 @@ export default function Home() {
           {user ? (
             <Link href={user.role === "officer" ? "/officer" : user.role === "contractor" ? "/contractor" : "/resident"} className="rounded bg-[#1E40AF] px-4 py-2 text-sm text-white">Go to my dashboard →</Link>
           ) : (
-            <Link href="/login" className="rounded bg-[#1E40AF] px-4 py-2 text-sm text-white">Login — Admin / Resident →</Link>
+            <>
+              <Link href="/login" className="rounded bg-[#1E40AF] px-4 py-2 text-sm text-white">Login — Admin / Resident →</Link>
+              <Link href="/signup" className="rounded border border-[#1E40AF] px-4 py-2 text-sm text-[#1E40AF]">Create an account</Link>
+            </>
           )}
           {(!user || user.role === "resident" || user.role === "social_worker") ? (
             <Link href="/resident" className="rounded border border-slate-300 px-4 py-2 text-sm">Raise a complaint</Link>

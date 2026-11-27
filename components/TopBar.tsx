@@ -33,7 +33,10 @@ export default function TopBar() {
               <button onClick={logout} className="ml-2 rounded-sm border border-slate-300 px-2 py-1 text-xs hover:bg-amber-50">Sign out</button>
             </>
           ) : (
-            <Link href="/login" className="ml-2 rounded-sm bg-[#1E40AF] px-3 py-1.5 text-white hover:bg-[#1E3A8A]">Login</Link>
+            <>
+              <Link href="/signup" className="ml-2 rounded-sm px-2 py-1 text-sm text-[#1E40AF] hover:bg-amber-50">Create an account</Link>
+              <Link href="/login" className="ml-2 rounded-sm bg-[#1E40AF] px-3 py-1.5 text-white hover:bg-[#1E3A8A]">Login</Link>
+            </>
           )}
         </nav>
       </div>

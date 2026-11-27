@@ -47,6 +47,11 @@ service cloud.firestore {
     match /contractors/{id} {
       allow read: if true;
       allow create: if signedIn() && approved() && role() in ['officer', 'contractor'];
+      // A new contractor signing up creates their OWN record (id is
+      // 'c-' + their Auth uid, set in lib/store.tsx) before they are
+      // approved — the record is inert until an officer approves them,
+      // and they cannot sign in with contractor powers until then.
+      allow create: if signedIn() && role() == 'contractor' && id == 'c-' + request.auth.uid;
       allow update: if signedIn() && approved() && role() in ['officer', 'contractor'];
       allow delete: if false;
     }
@@ -60,6 +65,15 @@ service cloud.firestore {
     match /approvals/{id} {
       allow read: if signedIn();
       allow create: if signedIn() && approved() && role() == 'officer';
+      // A new social worker / contractor signing up creates their OWN
+      // pending approval request (email must match their Auth token
+      // email, status must be 'pending') — that is how the officer
+      // sees the request on the dashboard. No one may request approval
+      // for somebody else's email.
+      allow create: if signedIn()
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.status == 'pending'
+        && request.resource.data.role in ['resident', 'social_worker', 'contractor'];
       allow update: if signedIn() && role() == 'officer';
       allow delete: if false;
     }

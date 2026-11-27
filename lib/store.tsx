@@ -18,6 +18,7 @@
 
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
@@ -33,6 +34,7 @@ import {
   liveRaiseComplaint,
   liveReject,
   liveSendMessage,
+  liveSignup,
   subscribeCollection,
 } from "./live";
 import type {
@@ -40,7 +42,9 @@ import type {
   Complaint,
   Contractor,
   DemoUser,
+  LoginType,
   Notification,
+  Trade,
   WorkAlert,
 } from "./types";
 import { CATEGORY_TRADE, SLA_DAYS } from "./types";
@@ -67,6 +71,21 @@ export interface RaiseInput {
   prerequisites: string[];
 }
 
+export interface SignupInput {
+  name: string;
+  email: string;
+  password: string;
+  /** Public sign-up only — officer accounts are created by the portal admin. */
+  role: "resident" | "social_worker" | "contractor";
+  locality: string;
+  /** ID proof / reason — required for social worker and contractor. */
+  idProof: string;
+  /** Contractor only. */
+  trade?: Trade;
+  /** Contractor only. */
+  phone?: string;
+}
+
 interface Store {
   user: DemoUser | null;
   users: DemoUser[];
@@ -79,6 +98,7 @@ interface Store {
   /** Live-mode write failures surface here (TopBar shows them). Null in demo mode. */
   liveError: string | null;
   login: (email: string, password: string) => Promise<{ ok: boolean; error?: string; user?: DemoUser }>;
+  signup: (input: SignupInput) => Promise<{ ok: boolean; error?: string; pending?: boolean; user?: DemoUser }>;
   logout: () => void;
   raiseComplaint: (input: RaiseInput) => { id: string; duplicates: number; ok: boolean; error?: string };
   mergeInto: (newId: string, targetId: string) => void;
@@ -203,6 +223,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setAlerts(load("alerts", SEED_ALERTS));
     setApprovals(load("approvals", SEED_APPROVALS));
     setNotifications(load("notifications", SEED_NOTIFICATIONS));
+    // Demo sign-ups must survive a reload too — users were not persisted
+    // before, so a demo account created on /signup vanished on refresh.
+    setUsers(load("users", DEMO_USERS));
     setHydrated(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -213,6 +236,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { if (hydrated && !isLive) localStorage.setItem(`${LS_KEY}-alerts`, JSON.stringify(alerts)); }, [alerts, hydrated]);
   useEffect(() => { if (hydrated && !isLive) localStorage.setItem(`${LS_KEY}-approvals`, JSON.stringify(approvals)); }, [approvals, hydrated]);
   useEffect(() => { if (hydrated && !isLive) localStorage.setItem(`${LS_KEY}-notifications`, JSON.stringify(notifications)); }, [notifications, hydrated]);
+  useEffect(() => { if (hydrated && !isLive) localStorage.setItem(`${LS_KEY}-users`, JSON.stringify(users)); }, [users, hydrated]);
 
   const pushNote = (text: string, toRole: Notification["toRole"], toUserId?: string) =>
     setNotifications((ns) => [{ id: `N-${Date.now()}`, at: nowIso(), toRole, toUserId, text, read: false }, ...ns]);
@@ -279,6 +303,95 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setUser(u);
       setMeTooIds([]);
       return { ok: true, user: u };
+    },
+    signup: async (input) => {
+      // Approval rule (Final Plan §3): residents are approved immediately;
+      // social workers and contractors are PENDING until an officer
+      // approves them on the Officer dashboard. Officers can never sign
+      // up here — their accounts are created by the portal admin.
+      const approved = input.role === "resident";
+      const loginType: LoginType =
+        input.role === "contractor" ? "admin" : "resident";
+      if (isLive && auth && db) {
+        try {
+          const cred = await createUserWithEmailAndPassword(auth, input.email, input.password);
+          const uid = cred.user.uid;
+          const contractorId = input.role === "contractor" ? `c-${uid}` : undefined;
+          const profile: DemoUser & { meTooIds: string[] } = {
+            id: uid, name: input.name, role: input.role, loginType,
+            email: input.email, password: "", approved,
+            locality: input.locality, contractorId, meTooIds: [],
+          };
+          const contractor: Contractor | null =
+            input.role === "contractor"
+              ? { id: contractorId!, name: input.name, trade: input.trade ?? "Other", phone: input.phone ?? "", assignedCount: 0, rating: 0, completedWorks: 0 }
+              : null;
+          const approval: ApprovalRequest | null = approved
+            ? null
+            : { id: `AP-${Date.now()}`, name: input.name, role: input.role, email: input.email, idProof: input.idProof, requestedAt: nowIso(), status: "pending" };
+          // Profile first (rules read role() from it), then contractor
+          // record and approval request.
+          await liveSignup(db, uid, profile as unknown as Record<string, unknown>, contractor, approval);
+          if (approved) {
+            setUser(profile);
+            setMeTooIds([]);
+            return { ok: true, user: profile };
+          }
+          // Pending: sign straight back out, exactly like a pending login.
+          // The officer approves the request; only then can they sign in.
+          await signOut(auth);
+          setUser(null);
+          pushNote(`New ${input.role.replace("_", " ")} account request: ${input.name} (${input.email}) — needs officer approval.`, "officer");
+          return { ok: true, pending: true };
+        } catch (e: unknown) {
+          const code = (e as { code?: string }).code ?? "";
+          if (code === "auth/email-already-in-use") {
+            return { ok: false, error: "An account with this email already exists. Try signing in instead." };
+          }
+          if (code === "auth/weak-password") {
+            return { ok: false, error: "Password is too weak — use at least 6 characters." };
+          }
+          if (code === "auth/invalid-email") {
+            return { ok: false, error: "That email address does not look valid." };
+          }
+          if (code === "auth/operation-not-allowed") {
+            return { ok: false, error: "Email/password sign-up is not enabled for this project. Enable it in Firebase Authentication." };
+          }
+          if (code === "auth/network-request-failed") {
+            return { ok: false, error: "Network error — check your connection and try again." };
+          }
+          return { ok: false, error: `Sign-up failed: ${String(e)}` };
+        }
+      }
+      // DEMO sign-up (same instant / pending logic, persisted to localStorage).
+      if (users.some((x) => x.email.toLowerCase() === input.email.toLowerCase())) {
+        return { ok: false, error: "An account with this email already exists. Try signing in instead." };
+      }
+      const id = `u-${Date.now()}`;
+      const contractorId = input.role === "contractor" ? `c-${id}` : undefined;
+      const newUser: DemoUser = {
+        id, name: input.name, role: input.role, loginType,
+        email: input.email, password: input.password, approved,
+        locality: input.locality, contractorId,
+      };
+      setUsers((us) => [...us, newUser]);
+      if (contractorId) {
+        setContractors((cs) => [
+          ...cs,
+          { id: contractorId, name: input.name, trade: input.trade ?? "Other", phone: input.phone ?? "", assignedCount: 0, rating: 0, completedWorks: 0 },
+        ]);
+      }
+      if (!approved) {
+        setApprovals((xs) => [
+          ...xs,
+          { id: `AP-${Date.now()}`, name: input.name, role: input.role, email: input.email, idProof: input.idProof, requestedAt: nowIso(), status: "pending" },
+        ]);
+        pushNote(`New ${input.role.replace("_", " ")} account request: ${input.name} (${input.email}) — needs officer approval.`, "officer");
+        return { ok: true, pending: true };
+      }
+      setUser(newUser);
+      setMeTooIds([]);
+      return { ok: true, user: newUser };
     },
     logout: () => {
       if (isLive && auth) void signOut(auth).catch(() => undefined);
@@ -535,9 +648,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     resetDemo: () => {
       if (isLive) return; // live data lives in Firestore — there is no local demo to reset.
-      ["complaints", "contractors", "alerts", "approvals", "notifications"].forEach((k) => localStorage.removeItem(`${LS_KEY}-${k}`));
+      ["complaints", "contractors", "alerts", "approvals", "notifications", "users"].forEach((k) => localStorage.removeItem(`${LS_KEY}-${k}`));
       setComplaints(SEED_COMPLAINTS); setContractors(SEED_CONTRACTORS);
       setAlerts(SEED_ALERTS); setApprovals(SEED_APPROVALS); setNotifications(SEED_NOTIFICATIONS);
+      setUsers(DEMO_USERS);
     },
 
     priorityOf: (c) => computePriority(c, contractors),

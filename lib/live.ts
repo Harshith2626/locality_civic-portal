@@ -228,6 +228,28 @@ export async function liveApproveAccount(
   }
 }
 
+/**
+ * Public sign-up, in order: the users/{uid} profile first (the rules read
+ * role() from it), then the contractor record (if any) and the pending
+ * approval request (if any). The caller signs the user out afterwards
+ * when the account is pending approval.
+ */
+export async function liveSignup(
+  db: Firestore,
+  uid: string,
+  profile: Record<string, unknown>,
+  contractor: Contractor | null,
+  approval: ApprovalRequest | null
+): Promise<void> {
+  await setDoc(doc(db, "users", uid), profile);
+  if (contractor) {
+    await setDoc(doc(db, "contractors", contractor.id), contractor as unknown as Record<string, unknown>);
+  }
+  if (approval) {
+    await setDoc(doc(db, "approvals", approval.id), approval as unknown as Record<string, unknown>);
+  }
+}
+
 /** Seed helpers — used by scripts/seed-firestore.mjs via the client SDK. */
 export async function liveSetDoc(
   db: Firestore,

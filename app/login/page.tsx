@@ -44,6 +44,7 @@ export default function LoginPage() {
         {error ? <p className="rounded bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
         <button className="rounded bg-[#1E40AF] px-4 py-2 text-sm text-white">Sign in</button>
         <p className="text-xs text-slate-500">Officer / contractor / social worker accounts need approval (ID proof) before they get those powers. Try the pending account below to see the lock.</p>
+        <p className="text-sm text-slate-600">New here? <a className="text-[#1E40AF] underline" href="/signup">Create an account →</a> Residents are approved immediately; social workers and contractors need officer approval.</p>
       </form>
       <section className="gov-card p-5">
         <h2 className="gov-eyebrow">Demo Accounts — Click to Fill</h2>
