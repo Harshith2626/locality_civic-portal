@@ -3,6 +3,10 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useStore } from "@/lib/store";
 import { LOCALITY } from "@/lib/seed";
+import { ALL_BENGALURU, DEFAULT_LOCALITY_ID, getLocality, matchesView } from "@/lib/localities";
+import LocalityBar from "@/components/LocalityBar";
+import dynamic from "next/dynamic";
+const LocalityMap = dynamic(() => import("@/components/LocalityMap"), { ssr: false });
 import { CATEGORIES } from "@/lib/types";
 import type { Category, Severity } from "@/lib/types";
 import { findDuplicates } from "@/lib/priority";
@@ -10,7 +14,8 @@ import { ComplaintCard } from "@/components/ComplaintCard";
 
 /** Resident home: locality + ongoing-works feed + raise complaint + verify. */
 export default function ResidentPage() {
-  const { user, complaints, alerts, raiseComplaint, mergeInto, verifySocialWorker, residentDecision, postAlert } = useStore();
+  const { user, complaints, alerts, raiseComplaint, mergeInto, verifySocialWorker, residentDecision, postAlert, viewLocalityId, userPosition } = useStore();
+  const [showMap, setShowMap] = useState(false);
   const [cat, setCat] = useState<Category>("Pothole");
   const [title, setTitle] = useState("");
   const [desc, setDesc] = useState("");
@@ -33,8 +38,11 @@ export default function ResidentPage() {
   );
 
   const myComplaints = complaints.filter((c) => !user || c.raisedBy === user.id);
-  const toVerify = complaints.filter((c) => c.status === "submitted" && c.verification?.result === "pending");
-  const toConfirm = complaints.filter((c) => c.status === "verified" && c.verification?.result === "done" && c.verification.residentDecision === "pending");
+  const viewComplaints = complaints.filter((c) => matchesView(c.localityId, viewLocalityId));
+  const viewAlerts = alerts.filter((a) => matchesView(a.localityId, viewLocalityId));
+  const toVerify = viewComplaints.filter((c) => c.status === "submitted" && c.verification?.result === "pending");
+  const toConfirm = viewComplaints.filter((c) => c.status === "verified" && c.verification?.result === "done" && c.verification.residentDecision === "pending");
+  const viewName = viewLocalityId === ALL_BENGALURU ? "All Bengaluru" : getLocality(viewLocalityId)?.name ?? "Yelahanka New Town";
 
   const getLocation = () => {
     if (!navigator.geolocation) { setGeoMsg("Geolocation is not available in this browser."); return; }
@@ -70,15 +78,21 @@ export default function ResidentPage() {
   return (
     <div className="space-y-6">
       <section className="gov-card p-5">
-        <h1 className="gov-heading text-2xl">Resident Home — {LOCALITY.name}</h1>
-        <p className="text-sm text-slate-600">{LOCALITY.city} · {LOCALITY.ward} · {LOCALITY.pincode} · {LOCALITY.population} · Centre {LOCALITY.lat}, {LOCALITY.lng}</p>
+        <h1 className="gov-heading text-2xl">Resident Home — {viewName}</h1>
+        <p className="text-sm text-slate-600">{LOCALITY.city} · {getLocality(viewLocalityId === ALL_BENGALURU ? DEFAULT_LOCALITY_ID : viewLocalityId)?.ward ?? LOCALITY.ward} · {LOCALITY.pincode} · {LOCALITY.population}</p>
         {!user ? <p className="mt-2 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">You are browsing as a guest in demo mode. <Link className="underline" href="/login">Sign in</Link> as a resident to raise and verify complaints.</p> : null}
+        <button onClick={() => setShowMap((s) => !s)} className="mt-3 rounded border border-slate-300 px-3 py-1.5 text-sm">{showMap ? "Hide map" : "🗺️ Show locality map"}</button>
       </section>
+      <LocalityBar />
+      {showMap && viewLocalityId !== ALL_BENGALURU ? (
+        <section className="gov-card p-4"><h2 className="gov-eyebrow">Locality Map — {viewName}</h2><div className="mt-2"><LocalityMap localityId={viewLocalityId} complaints={viewComplaints} userPosition={userPosition} /></div></section>
+      ) : null}
 
       <section>
-        <h2 className="gov-eyebrow text-sm">Ongoing Works in Your Locality</h2>
+        <h2 className="gov-eyebrow text-sm">Ongoing Works in {viewName}</h2>
+        {viewAlerts.length === 0 ? <p className="mt-2 text-sm text-slate-500">No ongoing works in {viewName} right now.</p> : null}
         <div className="mt-2 grid gap-3 md:grid-cols-3">
-          {alerts.map((a) => (
+          {viewAlerts.map((a) => (
             <article key={a.id} className="rounded-sm border border-amber-200 bg-amber-50 p-4 text-sm">
               <p className="font-semibold">{a.title}</p>
               <p>🚧 {a.road} · {a.startDate} → {a.endDate}</p>
@@ -87,7 +101,7 @@ export default function ResidentPage() {
           ))}
         </div>
         {user?.role === "social_worker" ? (
-          <form className="mt-3 rounded border border-slate-200 bg-white p-4 text-sm" onSubmit={(e) => { e.preventDefault(); if (!alertTitle || !alertRoad) return; postAlert({ title: alertTitle, road: alertRoad, area: LOCALITY.name, startDate: new Date().toISOString().slice(0, 10), endDate: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10), alternateRoute: alertRoute || "See the portal feed for updates.", linkedComplaintId: null }); setAlertTitle(""); setAlertRoad(""); setAlertRoute(""); }}>
+          <form className="mt-3 rounded border border-slate-200 bg-white p-4 text-sm" onSubmit={(e) => { e.preventDefault(); if (!alertTitle || !alertRoad) return; postAlert({ title: alertTitle, road: alertRoad, area: viewName, startDate: new Date().toISOString().slice(0, 10), endDate: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10), alternateRoute: alertRoute || "See the portal feed for updates.", linkedComplaintId: null }); setAlertTitle(""); setAlertRoad(""); setAlertRoute(""); }}>
             <p className="font-semibold">Post an ongoing-work alert (social worker)</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <input className="rounded border border-slate-300 px-2 py-1" placeholder="Work title" value={alertTitle} onChange={(e) => setAlertTitle(e.target.value)} />
@@ -165,6 +179,13 @@ export default function ResidentPage() {
           <button className="rounded bg-[#1E40AF] px-4 py-2 text-sm text-white md:col-span-2">Raise complaint</button>
           {result ? <p className="rounded bg-emerald-50 px-3 py-2 text-sm text-emerald-800 md:col-span-2">{result}</p> : null}
         </form>
+      </section>
+
+      <section>
+        <h2 className="gov-eyebrow text-sm">Complaints in {viewName}</h2>
+        {viewComplaints.length === 0 ? <p className="mt-2 rounded border border-slate-200 bg-white p-4 text-sm text-slate-600">No complaints in {viewName} yet — be the first to report one.</p> : (
+          <div className="mt-3 space-y-3">{viewComplaints.map((c) => <ComplaintCard key={c.id} c={c} />)}</div>
+        )}
       </section>
 
       <section>

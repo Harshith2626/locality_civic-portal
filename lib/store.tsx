@@ -35,10 +35,14 @@ import {
   livePostAlert,
   liveRaiseComplaint,
   liveReject,
+  liveRequestRoleChange,
   liveSendMessage,
   liveSignup,
+  liveUpdateProfile,
   subscribeCollection,
 } from "./live";
+import { ALL_BENGALURU, DEFAULT_LOCALITY_ID, getLocality, resolveLocality } from "./localities";
+import { getLivePosition } from "./geolocation";
 import type {
   ApprovalRequest,
   Complaint,
@@ -46,6 +50,7 @@ import type {
   DemoUser,
   LoginType,
   Notification,
+  Role,
   Trade,
   WorkAlert,
 } from "./types";
@@ -80,6 +85,10 @@ export interface SignupInput {
   /** Public sign-up only — officer accounts are created by the portal admin. */
   role: "resident" | "social_worker" | "contractor";
   locality: string;
+  /** v2: locality id from lib/localities.ts (dropdown / GPS). */
+  localityId?: string;
+  /** v2: how the locality was resolved. */
+  localitySource?: "gps" | "manual" | "nearest";
   /** ID proof / reason — required for social worker and contractor. */
   idProof: string;
   /** Contractor only. */
@@ -117,6 +126,27 @@ interface Store {
   sendMessage: (complaintId: string, text: string) => void;
   postAlert: (a: Omit<WorkAlert, "id" | "postedAt" | "postedBy" | "postedByRole">) => void;
   approveAccount: (approvalId: string, approve: boolean) => void;
+  /** v2 — locality feed: the locality the current feed is showing
+      (a locality id, or 'all' for All Bengaluru). Defaults to the
+      locality stored on the user's profile at signup/login — never
+      re-resolved silently on load. */
+  viewLocalityId: string;
+  setViewLocality: (id: string) => void;
+  /** v2: the user's last GPS fix (lat/lng/accuracy), for the map. */
+  userPosition: { lat: number; lng: number; accuracy: number } | null;
+  /** v2: GPS refresh — resolves the live location; if it is a different
+      locality from the profile, it does NOT switch yet — it returns the
+      candidate and the UI asks the user to confirm. */
+  refreshMyLocation: () => Promise<{ ok: boolean; error?: string; localityId?: string; same?: boolean; source?: "gps" | "nearest" }>;
+  pendingLocalitySwitch: { localityId: string; source: "gps" | "nearest"; distanceKm: number; accuracy: number } | null;
+  confirmLocalitySwitch: () => Promise<void>;
+  clearPendingLocalitySwitch: () => void;
+  /** v2: update own profile (name / phone / locality). */
+  updateProfile: (input: { name?: string; phone?: string; localityId?: string; localitySource?: "gps" | "manual" | "nearest" }) => Promise<{ ok: boolean; error?: string }>;
+  /** v2: request a role change (e.g. resident -> social_worker). Creates a
+      pending approvals doc; the user keeps their current role until an
+      officer approves. Officer role can never be requested here. */
+  requestRoleChange: (input: { requestedRole: Exclude<Role, "officer">; idProof: string; trade?: Trade; phone?: string }) => Promise<{ ok: boolean; error?: string }>;
   markNotificationsRead: () => void;
   resetDemo: () => void;
   priorityOf: (c: Complaint) => ReturnType<typeof computePriority>;
@@ -155,6 +185,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // Without this, one person could click it repeatedly and inflate the
   // affected count — and with no feedback it looked like nothing happened.
   const [meTooIds, setMeTooIds] = useState<string[]>([]);
+  // v2 — locality feed state.
+  const [viewLocalityId, setViewLocalityId] = useState<string>(DEFAULT_LOCALITY_ID);
+  const [userPosition, setUserPosition] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
+  const [pendingLocalitySwitch, setPendingLocalitySwitch] = useState<{ localityId: string; source: "gps" | "nearest"; distanceKm: number; accuracy: number } | null>(null);
 
   // --- LIVE: restore the Firebase Auth session + its portal profile. ---
   useEffect(() => {
@@ -189,6 +223,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     });
     return unsub;
   }, []);
+
+  // v2: when the signed-in user (or their stored locality) changes, the
+  // feed follows the stored locality — the "previously located one".
+  // The user can still switch the view with the locality switcher, or
+  // refresh their live location; that never happens silently here.
+  useEffect(() => {
+    if (user?.localityId) setViewLocalityId(user.localityId);
+    else if (user) setViewLocalityId(DEFAULT_LOCALITY_ID);
+  }, [user?.id, user?.localityId]);
 
   // --- LIVE: real-time Firestore reads. First snapshot replaces seed data.
   // complaints / contractors / workAlerts are public to read, so everyone
@@ -331,10 +374,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           // "invalid-argument ... Unsupported field value: undefined
           // (found in field contractorId ...)", which broke sign-up for
           // ALL roles. Only include the field when it has a value.
+          const locId = input.localityId ?? DEFAULT_LOCALITY_ID;
           const profile: DemoUser & { meTooIds: string[] } = {
             id: uid, name: input.name, role: input.role, loginType,
             email: input.email, password: "", approved,
-            locality: input.locality,
+            locality: getLocality(locId)?.name ?? input.locality,
+            localityId: locId,
+            localitySource: input.localitySource ?? "manual",
+            ...(input.phone ? { phone: input.phone } : {}),
             ...(contractorId ? { contractorId } : {}),
             meTooIds: [],
           };
@@ -344,7 +391,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               : null;
           const approval: ApprovalRequest | null = approved
             ? null
-            : { id: `AP-${Date.now()}`, name: input.name, role: input.role, email: input.email, idProof: input.idProof, requestedAt: nowIso(), status: "pending" };
+            : { id: `AP-${Date.now()}`, name: input.name, role: input.role, email: input.email, idProof: input.idProof, requestedAt: nowIso(), status: "pending", type: "signup" };
           // Profile first (rules read role() from it), then contractor
           // record and approval request.
           await liveSignup(db, uid, profile as unknown as Record<string, unknown>, contractor, approval);
@@ -409,10 +456,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       const id = `u-${Date.now()}`;
       const contractorId = input.role === "contractor" ? `c-${id}` : undefined;
+      const locId = input.localityId ?? DEFAULT_LOCALITY_ID;
       const newUser: DemoUser = {
         id, name: input.name, role: input.role, loginType,
         email: input.email, password: input.password, approved,
-        locality: input.locality,
+        locality: getLocality(locId)?.name ?? input.locality,
+        localityId: locId,
+        localitySource: input.localitySource ?? "manual",
+        ...(input.phone ? { phone: input.phone } : {}),
         ...(contractorId ? { contractorId } : {}),
       };
       setUsers((us) => [...us, newUser]);
@@ -425,7 +476,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!approved) {
         setApprovals((xs) => [
           ...xs,
-          { id: `AP-${Date.now()}`, name: input.name, role: input.role, email: input.email, idProof: input.idProof, requestedAt: nowIso(), status: "pending" },
+          { id: `AP-${Date.now()}`, name: input.name, role: input.role, email: input.email, idProof: input.idProof, requestedAt: nowIso(), status: "pending", type: "signup" },
         ]);
         pushNote(`New ${input.role.replace("_", " ")} account request: ${input.name} (${input.email}) — needs officer approval.`, "officer");
         return { ok: true, pending: true };
@@ -460,8 +511,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         { category: input.category, location: { lat: input.lat, lng: input.lng, area: input.area, landmark: input.landmark }, title: input.title, description: input.description },
         complaints
       );
+      const resolvedLoc = resolveLocality(input.lat, input.lng);
       const c: Complaint = {
         id, category: input.category, title: input.title, description: input.description,
+        localityId: resolvedLoc.locality.id,
         severity: input.severity,
         location: { lat: input.lat, lng: input.lng, area: input.area, landmark: input.landmark },
         photoName: input.photoName, photoDataUrl: null, geoTaggedAt: nowIso(),
@@ -659,7 +712,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     postAlert: (a) => {
-      const alert: WorkAlert = { ...a, id: `AL-${Date.now()}`, postedBy: user?.name ?? "Portal", postedByRole: user?.role ?? "officer", postedAt: nowIso() };
+      const alert: WorkAlert = { ...a, id: `AL-${Date.now()}`, postedBy: user?.name ?? "Portal", postedByRole: user?.role ?? "officer", postedAt: nowIso(), localityId: user?.localityId ?? DEFAULT_LOCALITY_ID };
       if (isLive && db) {
         void livePostAlert(db, alert).catch((e: unknown) =>
           setLiveError(`Live alert failed: ${String(e)}`)
@@ -674,15 +727,101 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const ap = approvals.find((a) => a.id === approvalId);
       if (isLive && db) {
         if (!ap) return;
-        void liveApproveAccount(db, approvalId, approve, ap.email, ap.name).catch((e: unknown) =>
+        void liveApproveAccount(db, approvalId, approve, ap.email, ap.name, ap).catch((e: unknown) =>
           setLiveError(`Live approval failed for ${approvalId}: ${String(e)}`)
         );
         return;
       }
       setApprovals((xs) => xs.map((a) => (a.id === approvalId ? { ...a, status: approve ? "approved" : "rejected" } : a)));
       if (approve && ap) {
-        setUsers((us) => us.map((u) => (u.email === ap.email ? { ...u, approved: true, name: ap.name } : u)));
+        // v2 role-change: flip the user's role (and create a contractor
+        // record if they are becoming a contractor). Signup approvals
+        // only flip approved, as before.
+        if (ap.type === "role_change") {
+          const contractorId = ap.role === "contractor" ? `c-${Date.now()}` : undefined;
+          setUsers((us) => us.map((u) => (u.email === ap.email ? { ...u, approved: true, name: ap.name, role: ap.role, loginType: ap.role === "contractor" ? "admin" : "resident", ...(contractorId ? { contractorId } : {}) } : u)));
+          if (contractorId) {
+            setContractors((cs) => [...cs, { id: contractorId, name: ap.name, trade: ap.trade ?? "Other", phone: ap.phone ?? "", assignedCount: 0, rating: 0, completedWorks: 0 }]);
+          }
+        } else {
+          setUsers((us) => us.map((u) => (u.email === ap.email ? { ...u, approved: true, name: ap.name } : u)));
+        }
       }
+    },
+
+    // --- v2: locality feed, profile update, role change ----------------
+    viewLocalityId,
+    setViewLocality: (id) => setViewLocalityId(id === ALL_BENGALURU ? ALL_BENGALURU : id),
+    userPosition,
+    pendingLocalitySwitch,
+    clearPendingLocalitySwitch: () => setPendingLocalitySwitch(null),
+    refreshMyLocation: async () => {
+      try {
+        const pos = await getLivePosition();
+        setUserPosition(pos);
+        const resolved = resolveLocality(pos.lat, pos.lng);
+        const profileLoc = user?.localityId ?? DEFAULT_LOCALITY_ID;
+        if (resolved.locality.id === profileLoc) {
+          setViewLocalityId(profileLoc);
+          return { ok: true, localityId: profileLoc, same: true, source: resolved.source };
+        }
+        setPendingLocalitySwitch({ localityId: resolved.locality.id, source: resolved.source, distanceKm: resolved.distanceKm, accuracy: pos.accuracy });
+        return { ok: true, localityId: resolved.locality.id, source: resolved.source };
+      } catch (e: unknown) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    },
+    confirmLocalitySwitch: async () => {
+      if (!pendingLocalitySwitch || !user) return;
+      const locId = pendingLocalitySwitch.localityId;
+      const patch = { localityId: locId, locality: getLocality(locId)?.name ?? "", localitySource: pendingLocalitySwitch.source };
+      if (isLive && db) {
+        try { await liveUpdateProfile(db, user.id, patch); } catch (e: unknown) { setLiveError(`Live profile update failed: ${String(e)}`); return; }
+      }
+      setUser({ ...user, ...patch });
+      setUsers((us) => us.map((u) => (u.id === user.id ? { ...u, ...patch } : u)));
+      setViewLocalityId(locId);
+      setPendingLocalitySwitch(null);
+    },
+    updateProfile: async (input) => {
+      if (!user) return { ok: false, error: "Sign in first to update your profile." };
+      const patch: Record<string, unknown> = {};
+      if (input.name !== undefined) patch.name = input.name.trim();
+      if (input.phone !== undefined) patch.phone = input.phone.trim();
+      if (input.localityId) {
+        patch.localityId = input.localityId;
+        patch.locality = getLocality(input.localityId)?.name ?? "";
+        patch.localitySource = input.localitySource ?? "manual";
+      }
+      if (Object.keys(patch).length === 0) return { ok: true };
+      if (isLive && db) {
+        try { await liveUpdateProfile(db, user.id, patch); } catch (e: unknown) { return { ok: false, error: `Profile update failed: ${String(e)}` }; }
+      }
+      const next = { ...user, ...(patch as Partial<DemoUser>) };
+      setUser(next);
+      setUsers((us) => us.map((u) => (u.id === user.id ? { ...u, ...(patch as Partial<DemoUser>) } : u)));
+      if (input.localityId) setViewLocalityId(input.localityId);
+      return { ok: true };
+    },
+    requestRoleChange: async (input) => {
+      if (!user) return { ok: false, error: "Sign in first to request a role change." };
+      if (input.requestedRole === user.role) return { ok: false, error: `You are already a ${user.role.replace("_", " ")}.` };
+      if (!input.idProof.trim()) return { ok: false, error: "ID proof / reason is required for a role change." };
+      if (input.requestedRole === "contractor" && !input.phone?.trim()) return { ok: false, error: "Phone number is required to become a contractor." };
+      const approval: ApprovalRequest = {
+        id: `AP-${Date.now()}`, name: user.name, role: input.requestedRole, email: user.email,
+        idProof: input.idProof.trim(), requestedAt: nowIso(), status: "pending",
+        type: "role_change", currentRole: user.role,
+        ...(input.trade ? { trade: input.trade } : {}),
+        ...(input.phone ? { phone: input.phone.trim() } : {}),
+      };
+      if (isLive && db) {
+        try { await liveRequestRoleChange(db, approval); } catch (e: unknown) { return { ok: false, error: `Role-change request failed: ${String(e)}` }; }
+      } else {
+        setApprovals((xs) => [...xs, approval]);
+      }
+      pushNote(`Role-change request: ${user.name} (${user.role.replace("_", " ")} → ${input.requestedRole.replace("_", " ")}).`, "officer");
+      return { ok: true };
     },
 
     markNotificationsRead: () => setNotifications((ns) => ns.map((n) => ({ ...n, read: true }))),

@@ -14,7 +14,7 @@ export default function TopBar() {
           <span className="grid h-10 w-10 place-items-center rounded-sm bg-[#1E40AF] font-serif text-sm font-bold text-white">LC</span>
           <span>
             <span className="block font-serif text-base font-bold tracking-wide text-slate-900">🇮🇳 LOCALITY CIVIC PORTAL</span>
-            <span className="block text-[11px] text-slate-500">Government of Karnataka · Municipality Services — Ward 4 · Yelahanka New Town, Bengaluru</span>
+            <span className="block text-[11px] text-slate-500">Government of Karnataka · Municipality Services — Bengaluru</span>
           </span>
         </Link>
         <nav className="flex items-center gap-1 text-sm">
@@ -29,6 +29,7 @@ export default function TopBar() {
               <span className="ml-2 rounded-sm bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800" title="Unread notifications">
                 {unread} notice{unread === 1 ? "" : "s"}
               </span>
+              <Link className="ml-2 rounded-sm px-2 py-1 text-xs hover:bg-amber-50" href="/profile">My Profile</Link>
               <span className="ml-2 hidden text-xs text-slate-500 sm:block">{user.name} · {user.role.replace("_", " ")}</span>
               <button onClick={logout} className="ml-2 rounded-sm border border-slate-300 px-2 py-1 text-xs hover:bg-amber-50">Sign out</button>
             </>

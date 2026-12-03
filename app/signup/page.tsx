@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { useStore } from "@/lib/store";
 import { TRADES } from "@/lib/types";
 import type { Trade } from "@/lib/types";
+import { DEFAULT_LOCALITY_ID, LOCALITIES, getLocality, resolveLocality } from "@/lib/localities";
+import { getLivePosition } from "@/lib/geolocation";
 
 type SignupRole = "resident" | "social_worker" | "contractor";
 
@@ -25,7 +27,27 @@ export default function SignupPage() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [role, setRole] = useState<SignupRole>("resident");
-  const [locality, setLocality] = useState("Yelahanka New Town, Bengaluru");
+  // v2: locality is an id from lib/localities.ts (Bengaluru constituencies).
+  const [localityId, setLocalityId] = useState(DEFAULT_LOCALITY_ID);
+  const [localitySource, setLocalitySource] = useState<"gps" | "manual" | "nearest">("manual");
+  const [gpsMsg, setGpsMsg] = useState("");
+  const [gpsBusy, setGpsBusy] = useState(false);
+
+  const useLiveLocation = async () => {
+    setGpsBusy(true); setGpsMsg("");
+    try {
+      const pos = await getLivePosition();
+      const r = resolveLocality(pos.lat, pos.lng);
+      setLocalityId(r.locality.id);
+      setLocalitySource(r.source);
+      setGpsMsg(r.source === "gps"
+        ? `Live location found you in ${r.locality.name} (${r.distanceKm.toFixed(1)} km from its centre, accuracy ±${Math.round(pos.accuracy)} m). You can still change it below.`
+        : `You are outside every locality range — nearest is ${r.locality.name} (${r.distanceKm.toFixed(1)} km away). It is pre-selected; please check it is right.`);
+    } catch (e: unknown) {
+      setGpsMsg(e instanceof Error ? e.message : "Could not get your location — pick your locality from the list.");
+    }
+    setGpsBusy(false);
+  };
   const [idProof, setIdProof] = useState("");
   const [trade, setTrade] = useState<Trade>("Road");
   const [phone, setPhone] = useState("");
@@ -53,7 +75,8 @@ export default function SignupPage() {
     setBusy(true);
     const r = await signup({
       name: name.trim(), email: email.trim(), password, role,
-      locality: locality.trim() || "Yelahanka New Town, Bengaluru",
+      locality: getLocality(localityId)?.name ?? "Yelahanka New Town",
+      localityId, localitySource,
       idProof: idProof.trim(), trade, phone: phone.trim(),
     });
     setBusy(false);
@@ -133,7 +156,17 @@ export default function SignupPage() {
           <label className="block text-sm">Password (min 6 characters)<input type="password" className="mt-1 w-full rounded border border-slate-300 px-3 py-2" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
           <label className="block text-sm">Confirm password<input type="password" className="mt-1 w-full rounded border border-slate-300 px-3 py-2" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>
         </div>
-        <label className="block text-sm">Locality<input className="mt-1 w-full rounded border border-slate-300 px-3 py-2" value={locality} onChange={(e) => setLocality(e.target.value)} /></label>
+        <div className="block text-sm">
+          <label>Your locality — Bengaluru (Assembly constituency area)
+            <select className="mt-1 w-full rounded border border-slate-300 px-3 py-2" value={localityId} onChange={(e) => { setLocalityId(e.target.value); setLocalitySource("manual"); }}>
+              {LOCALITIES.map((l) => <option key={l.id} value={l.id}>{l.name} — {l.constituency} ({l.ward})</option>)}
+            </select>
+          </label>
+          <button type="button" onClick={() => void useLiveLocation()} disabled={gpsBusy} className="mt-2 rounded border border-[#1E40AF] px-3 py-1.5 text-[#1E40AF] disabled:opacity-60">
+            {gpsBusy ? "Locating…" : "📍 Use my live location"}
+          </button>
+          {gpsMsg ? <p className="mt-1 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">{gpsMsg}</p> : <p className="mt-1 text-xs text-slate-500">Your feed, complaints and ongoing works will follow this locality. You can change it later on your profile, or refresh it from live location.</p>}
+        </div>
 
         {role === "contractor" ? (
           <div className="grid gap-3 md:grid-cols-2">

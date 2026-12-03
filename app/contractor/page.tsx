@@ -5,10 +5,13 @@ import { useStore } from "@/lib/store";
 import { CATEGORY_TRADE } from "@/lib/types";
 import { suggestNextContractor } from "@/lib/priority";
 import { statusChip } from "@/components/ComplaintCard";
+import LocalityBar from "@/components/LocalityBar";
+import { ALL_BENGALURU, getLocality, matchesView } from "@/lib/localities";
 
 /** Contractor dashboard: only my assigned works, accept/reject, update progress. */
 export default function ContractorPage() {
-  const { user, complaints, contractors, acceptWork, rejectWork, updateProgress, submitCompleted, sendMessage } = useStore();
+  const { user, complaints, contractors, acceptWork, rejectWork, updateProgress, submitCompleted, sendMessage, viewLocalityId } = useStore();
+  const viewName = viewLocalityId === ALL_BENGALURU ? "All Bengaluru" : getLocality(viewLocalityId)?.name ?? "Yelahanka New Town";
   const [rejectFor, setRejectFor] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [suggested, setSuggested] = useState<{ id: string; name: string } | null>(null);
@@ -23,7 +26,8 @@ export default function ContractorPage() {
     : user?.id === "u-contractor-road" ? contractors.find((c) => c.id === "c-road-1")
     : user?.id === "u-contractor-drain" ? contractors.find((c) => c.id === "c-drain-1")
     : contractors.find((c) => c.trade === "Road");
-  const mine = complaints.filter((c) => c.assignedContractorId === myRecord?.id);
+  // v2: assigned works, filtered to the feed locality (All Bengaluru shows all).
+  const mine = complaints.filter((c) => c.assignedContractorId === myRecord?.id && matchesView(c.localityId, viewLocalityId));
   const waiting = mine.filter((c) => c.status === "assigned");
   const active = mine.filter((c) => c.status === "in_progress");
   const done = mine.filter((c) => c.status === "submitted" || c.status === "verified" || c.status === "closed");
@@ -50,6 +54,8 @@ export default function ContractorPage() {
   return (
     <div className="space-y-6">
       <h1 className="gov-heading text-2xl">Contractor Dashboard — {myRecord?.name ?? "Contractor"}</h1>
+      <LocalityBar />
+      <p className="text-sm text-slate-600">Showing assigned works in <b>{viewName}</b> · Allotted localities: {(myRecord?.localityIds ?? []).map((id) => getLocality(id)?.name ?? id).join(", ") || "—"}</p>
       <p className="text-sm text-slate-600">You see <b>only your assigned works</b> — not the officer queue, not other contractors&apos; work. Trade: {myRecord?.trade} · {myRecord?.assignedCount ?? 0} assigned · ★ {myRecord?.rating} · {myRecord?.completedWorks} completed.</p>
 
       {waiting.length > 0 ? (

@@ -101,6 +101,9 @@ export async function liveGetUserProfile(
     password: "",
     approved: d.approved === true,
     locality: String(d.locality ?? ""),
+    localityId: typeof d.localityId === "string" ? d.localityId : undefined,
+    localitySource: d.localitySource as DemoUser["localitySource"],
+    phone: typeof d.phone === "string" ? d.phone : undefined,
     contractorId: typeof d.contractorId === "string" ? d.contractorId : undefined,
     meTooIds: Array.isArray(d.meTooIds) ? (d.meTooIds as string[]) : [],
   };
@@ -244,7 +247,8 @@ export async function liveApproveAccount(
   approvalId: string,
   approve: boolean,
   email: string,
-  name: string
+  name: string,
+  approval?: ApprovalRequest
 ): Promise<void> {
   await updateDoc(doc(db, "approvals", approvalId), {
     status: approve ? "approved" : "rejected",
@@ -254,8 +258,42 @@ export async function liveApproveAccount(
     query(collection(db, "users"), where("email", "==", email))
   );
   for (const d of snap.docs) {
-    await updateDoc(d.ref, { approved: true, name });
+    const patch: Record<string, unknown> = { approved: true, name };
+    // v2 role-change: flip the user's role on approval.
+    if (approval?.type === "role_change" && approval.role) {
+      patch.role = approval.role;
+      patch.loginType = approval.role === "contractor" ? "admin" : "resident";
+      if (approval.role === "contractor") {
+        const contractorId = `c-${d.id}`;
+        patch.contractorId = contractorId;
+        await setDoc(
+          doc(db, "contractors", contractorId),
+          stripUndefined({
+            id: contractorId, name, trade: approval.trade ?? "Other",
+            phone: approval.phone ?? "", assignedCount: 0, rating: 0, completedWorks: 0,
+          }) as unknown as Record<string, unknown>
+        );
+      }
+    }
+    await updateDoc(d.ref, stripUndefined(patch));
   }
+}
+
+/** v2: update the signed-in user's own profile (name / phone / locality). */
+export async function liveUpdateProfile(
+  db: Firestore,
+  uid: string,
+  patch: Record<string, unknown>
+): Promise<void> {
+  await updateDoc(doc(db, "users", uid), stripUndefined(patch));
+}
+
+/** v2: file a role-change request (approvals doc, type 'role_change'). */
+export async function liveRequestRoleChange(
+  db: Firestore,
+  approval: ApprovalRequest
+): Promise<void> {
+  await setDoc(doc(db, "approvals", approval.id), stripUndefined(approval) as unknown as Record<string, unknown>);
 }
 
 /**

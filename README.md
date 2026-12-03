@@ -200,16 +200,29 @@ full LLM photo before/after comparison, map view with heatmap, Kannada /
 local-language UI, SMS notifications, officer analytics export, contractor
 ratings leaderboard.
 
+## v2 — Locality feeds (Dec 2026, not yet deployed)
+
+- 13 Bengaluru localities by Assembly constituency in `lib/localities.ts` (centre + radius, no fake ward polygons).
+- Sign-up: locality dropdown + "Use my live location" (GPS → nearest locality in range, else nearest labelled as such). Feed follows the locality stored at sign-up; "Refresh my location" on the feed asks GPS again and only switches after the user confirms.
+- Public home (/) now has About/how-it-works, Contractors (trade, allotted localities, assigned/rating/completed), Officials (allotted localities, tasks in progress) and ongoing works grouped by locality. No demo login credentials on any public page.
+- Map: Leaflet + OSM tiles, client-only (`next/dynamic ssr:false`), locality range circle + complaint markers + user marker/accuracy circle. Lazy — behind a "Show locality map" button.
+- `/profile` (all roles): edit name / phone / locality; request a role change (resident → social worker / contractor). Officer approves it in Officer Dashboard → Account Approvals (role-change requests are badged ROLE CHANGE); approval flips the user's role and creates a contractor record if needed. Officer role can never be requested.
+- Rules change (re-publish `firestore.rules`): users may update their OWN name / phone / locality / localityId / localitySource only — role/approved/contractorId are not self-updatable. Role-change approvals need no new rule (the existing own-email pending-approval clause covers them).
+- After overwriting + pushing, re-run `npm run seed:firestore` once in live mode to add the new multi-locality seed data (12 complaints, 6 alerts, 8 contractors) — it resets seeded data to the v2 set. Do NOT re-run it after real users have signed up.
+
 ## Project layout
 
 ```
-app/                  Next.js App Router pages (/, /login, /signup, /resident, /officer, /contractor, /complaint/[id])
-components/           TopBar, ScoreBreakdown, ComplaintCard + Timeline
+app/                  Next.js App Router pages (/, /login, /signup, /resident, /officer, /contractor, /complaint/[id], /profile)
+components/           TopBar, ScoreBreakdown, ComplaintCard + Timeline, LocalityBar, LocalityMap (Leaflet, client-only)
 lib/types.ts          Roles, trades, categories, complaint/contractor/alert shapes
 lib/priority.ts       Rule-based AI scoring, haversine duplicate rule, SLA, next-contractor suggest
 lib/firebase.ts       Firebase init from env vars only (null in demo mode; no Storage)
 lib/live.ts           Live Firestore helpers (transactions, onSnapshot, meToo, assign/reject)
-lib/seed.ts           Bengaluru demo locality, users, contractors, complaints, alerts
+lib/seed.ts           Bengaluru demo localities, users, contractors, complaints, alerts
+lib/localities.ts     v2: 13 Bengaluru localities by Assembly constituency (centre + radiusKm), haversine GPS resolution
+lib/geolocation.ts    v2: one-shot browser Geolocation (10s timeout, high accuracy)
+firestore.indexes.json v2: composite indexes for localityId-filtered queries (only needed once a server-side locality query is added)
 lib/store.tsx         Store — demo (localStorage) or live (Firestore + Auth), same UI/data model
 scripts/seed-firestore.mjs   One-time seed: Auth users + profiles + Firestore seed data (reads .env.local)
 firestore.rules       Live-mode rules — re-publish after any change

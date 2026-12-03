@@ -93,6 +93,8 @@ export interface Complaint {
     confirmDeadline: string | null; // +48h from social-worker verification
   } | null;
   reworkCount: number;
+  /** v2: Bengaluru locality this complaint belongs to (constituency area). */
+  localityId?: string;
   timeline: TimelineEvent[];
   messages: { at: string; from: string; role: Role; text: string }[];
 }
@@ -102,6 +104,8 @@ export interface Contractor {
   name: string;
   trade: Trade;
   phone: string;
+  /** v2: localities this contractor is allotted to (constituency areas). */
+  localityIds?: string[];
   assignedCount: number;
   rating: number; // 0-5, after verification
   completedWorks: number;
@@ -117,6 +121,8 @@ export interface WorkAlert {
   alternateRoute: string;
   postedBy: string;
   postedByRole: Role;
+  /** v2: locality this ongoing work belongs to. */
+  localityId?: string;
   postedAt: string;
   linkedComplaintId: string | null;
 }
@@ -130,6 +136,12 @@ export interface DemoUser {
   password: string; // demo only — never use for a real account
   approved: boolean; // false = pending approval, powers locked
   locality: string;
+  /** v2: locality id from lib/localities.ts (e.g. 'hebbal'). */
+  localityId?: string;
+  /** v2: how the locality was set — 'gps' (live location), 'manual' (dropdown), 'nearest' (outside every radius). */
+  localitySource?: "gps" | "manual" | "nearest";
+  /** v2: phone number (contractors, and any user who adds one on /profile). */
+  phone?: string;
   /** Live mode: the contractors/{id} record this user works as, if a contractor.
       Demo mode: the contractor page also falls back to the demo-id mapping. */
   contractorId?: string;
@@ -138,11 +150,19 @@ export interface DemoUser {
 export interface ApprovalRequest {
   id: string;
   name: string;
+  /** For 'signup': the role requested. For 'role_change': the NEW role requested. */
   role: Role;
   email: string;
   idProof: string;
   requestedAt: string;
   status: "pending" | "approved" | "rejected";
+  /** v2: 'signup' (default) or 'role_change' (existing user asking to change role). */
+  type?: "signup" | "role_change";
+  /** v2 role_change only: the user's current role. */
+  currentRole?: Role;
+  /** v2 role_change to contractor only: trade + phone for the new contractor record. */
+  trade?: Trade;
+  phone?: string;
 }
 
 export interface Notification {

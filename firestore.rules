@@ -1,8 +1,13 @@
 // Firestore rules — LIVE mode (re-publish after any change).
 // Roles are stored on the user doc (users/{uid}: { role, approved,
-// locality, contractorId?, meTooIds }). Complaints, contractors and
+// locality, localityId?, localitySource?, phone?, contractorId?, meTooIds }).
+// v2: users may update their OWN name / phone / locality fields (profile
+// page); role is never self-updatable — a role change goes through an
+// approvals/{id} doc (type 'role_change') that only an officer may
+// approve, and the officer's update flips users/{uid}.role.
+// Complaints, contractors and
 // workAlerts are PUBLIC to read (the home page is a public list — see
-// Final Plan §11), but every write is restricted by role + status.
+// Final Plan §11), but everyccd  write is restricted by role + status.
 // Notifications are local-only and are not a Firestore collection.
 // Storage is NOT used (Blaze billing required) — see README.md.
 //
@@ -69,7 +74,10 @@ service cloud.firestore {
       // pending approval request (email must match their Auth token
       // email, status must be 'pending') — that is how the officer
       // sees the request on the dashboard. No one may request approval
-      // for somebody else's email.
+      // for somebody else's email. v2: the same clause covers a
+      // role-change request (type 'role_change', role = the NEW role
+      // requested, email = the requester's own email) — no rule change
+      // was needed for it.
       allow create: if signedIn()
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.status == 'pending'
@@ -83,11 +91,16 @@ service cloud.firestore {
       // A user creates their own profile doc (the seed script does this
       // right after creating the Auth account). No one else may create one.
       allow create: if signedIn() && request.auth.uid == uid;
-      // Officers may update any profile (approvals). Anyone may only add
-      // to their own meTooIds list (the "Me too" transaction does this).
+      // Officers may update any profile (approvals, incl. role flips).
+      // Anyone may only add to their own meTooIds list (the "Me too"
+      // transaction) or update their own name / phone / locality fields
+      // (v2 profile page + locality refresh confirmation). Role, approved
+      // and contractorId are NOT in this list — they change only via an
+      // officer-approved flow.
       allow update: if signedIn() && (
         role() == 'officer' ||
-        (request.auth.uid == uid && request.resource.data.diff(resource.data).changedKeys().hasOnly(['meTooIds']))
+        (request.auth.uid == uid && request.resource.data.diff(resource.data).changedKeys().hasOnly(['meTooIds'])) ||
+        (request.auth.uid == uid && request.resource.data.diff(resource.data).changedKeys().hasOnly(['name', 'phone', 'locality', 'localityId', 'localitySource']))
       );
       allow delete: if false;
     }

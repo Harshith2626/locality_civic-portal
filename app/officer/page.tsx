@@ -6,26 +6,30 @@ import { CATEGORY_TRADE } from "@/lib/types";
 import { isSlaBreached, suggestNextContractor } from "@/lib/priority";
 import { ComplaintCard } from "@/components/ComplaintCard";
 import ScoreBreakdown from "@/components/ScoreBreakdown";
+import LocalityBar from "@/components/LocalityBar";
+import { ALL_BENGALURU, getLocality, matchesView } from "@/lib/localities";
 
 /** Officer dashboard: AI-ordered queue, contractors, assign, messages, cross-check, approvals. */
 export default function OfficerPage() {
-  const { user, complaints, contractors, approvals, notifications, assign, officerRequeue, sendMessage, approveAccount, priorityOf, markNotificationsRead } = useStore();
+  const { user, complaints, contractors, approvals, notifications, assign, officerRequeue, sendMessage, approveAccount, priorityOf, markNotificationsRead, viewLocalityId } = useStore();
+  const viewName = viewLocalityId === ALL_BENGALURU ? "All Bengaluru" : getLocality(viewLocalityId)?.name ?? "Yelahanka New Town";
+  const viewComplaints = complaints.filter((c) => matchesView(c.localityId, viewLocalityId));
   const [assignFor, setAssignFor] = useState<string | null>(null);
   const [contractorId, setContractorId] = useState("");
   const [deadline, setDeadline] = useState("");
   const [msgFor, setMsgFor] = useState<string | null>(null);
   const [msgText, setMsgText] = useState("");
 
-  const ordered = [...complaints].sort((a, b) => {
+  const ordered = [...viewComplaints].sort((a, b) => {
     const pa = priorityOf(a); const pb = priorityOf(b);
     if (pa.blocked !== pb.blocked) return pa.blocked ? 1 : -1;
     return pb.total - pa.total;
   });
   const pending = ordered.filter((c) => c.status !== "closed" && c.status !== "verified");
-  const submitted = complaints.filter((c) => c.status === "submitted");
-  const failed = complaints.filter((c) => c.verification?.result === "not_done" || c.status === "rework");
-  const closed = complaints.filter((c) => c.status === "closed");
-  const avgDays = complaints.length ? Math.round(complaints.reduce((s, c) => s + (Date.now() - new Date(c.raisedAt).getTime()) / 86400000, 0) / complaints.length) : 0;
+  const submitted = viewComplaints.filter((c) => c.status === "submitted");
+  const failed = viewComplaints.filter((c) => c.verification?.result === "not_done" || c.status === "rework");
+  const closed = viewComplaints.filter((c) => c.status === "closed");
+  const avgDays = viewComplaints.length ? Math.round(viewComplaints.reduce((s, c) => s + (Date.now() - new Date(c.raisedAt).getTime()) / 86400000, 0) / viewComplaints.length) : 0;
 
   // FIX: role guard + no "Me too" for officers. The officer queue is for
   // assigning and monitoring — an officer must never raise a complaint or
@@ -50,7 +54,8 @@ export default function OfficerPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="gov-heading text-2xl">Officer Dashboard — AI-Analysed Queue</h1>
+      <h1 className="gov-heading text-2xl">Officer Dashboard — AI-Analysed Queue — {viewName}</h1>
+      <LocalityBar />
       <dl className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
         <div className="gov-card p-3"><dt className="text-xs text-slate-500">Pending requests</dt><dd className="font-mono text-xl font-bold">{pending.length}</dd></div>
         <div className="gov-card p-3"><dt className="text-xs text-slate-500">Submitted — awaiting verification</dt><dd className="font-mono text-xl font-bold">{submitted.length}</dd></div>
@@ -67,6 +72,7 @@ export default function OfficerPage() {
       <section>
         <h2 className="gov-eyebrow text-sm">AI-Ordered Request List — Highest Score First, Blocked Last</h2>
         <p className="text-xs text-slate-500">Score = Severity 40% + People Affected 30% + Pre-requirements 15% + Contractor Free 15% + ageing (max +10). Click a card for its timeline and messages.</p>
+        {ordered.length === 0 ? <p className="mt-3 rounded border border-slate-200 bg-white p-4 text-sm text-slate-600">No complaints in {viewName} yet.</p> : null}
         <div className="mt-3 space-y-3">
           {ordered.map((c) => {
             const p = priorityOf(c);
@@ -130,7 +136,9 @@ export default function OfficerPage() {
           {failed.map((c) => <p key={c.id} className="mt-2 text-sm text-red-700"><Link className="font-semibold underline" href={`/complaint/${c.id}`}>{c.id} — {c.title}</Link> · verification: NOT DONE · rework #{c.reworkCount}</p>)}
           <h2 className="gov-eyebrow mt-4">Account Approvals — Pending</h2>
           {approvals.filter((a) => a.status === "pending").length === 0 ? <p className="mt-2 text-sm text-slate-500">No pending approvals.</p> : approvals.filter((a) => a.status === "pending").map((a) => (
-            <p key={a.id} className="mt-2 text-sm">{a.name} · {a.role} · {a.email} · ID: {a.idProof}
+            <p key={a.id} className="mt-2 text-sm">
+              <span className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${a.type === "role_change" ? "bg-purple-100 text-purple-800" : "bg-blue-100 text-blue-800"}`}>{a.type === "role_change" ? "ROLE CHANGE" : "NEW ACCOUNT"}</span>{" "}
+              {a.name} · {a.type === "role_change" ? `${a.currentRole?.replace("_", " ")} → ${a.role.replace("_", " ")}` : a.role.replace("_", " ")} · {a.email} · ID: {a.idProof}{a.trade ? ` · Trade: ${a.trade}` : ""}{a.phone ? ` · Phone: ${a.phone}` : ""}
               <button className="ml-2 rounded bg-emerald-600 px-2 py-0.5 text-white" onClick={() => approveAccount(a.id, true)}>Approve</button>
               <button className="ml-1 rounded bg-red-600 px-2 py-0.5 text-white" onClick={() => approveAccount(a.id, false)}>Reject</button>
             </p>
